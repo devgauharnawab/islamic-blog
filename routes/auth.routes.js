@@ -25,6 +25,20 @@ const generateToken = (userId) => {
   );
 };
 
+// Helper to format user response safely
+const formatUserPayload = (user) => ({
+  id: user._id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  bio: user.bio || '',
+  streakCount: user.streakCount || 0,
+  longestStreak: user.longestStreak || 0,
+  lastActiveDate: user.lastActiveDate || '',
+  activityLog: user.activityLog || [],
+  bookmarks: user.bookmarks || [],
+});
+
 // ==========================================
 // ROUTE: POST /api/auth/register
 // ==========================================
@@ -42,18 +56,16 @@ router.post('/register', async (req, res) => {
     // Create new user (password is hashed automatically by User model)
     const user = await User.create({ name, email, password });
 
+    // Track initial activity streak
+    await user.updateStreakAndActivity('register');
+
     // Generate token for immediate login after registration
     const token = generateToken(user._id);
 
     res.status(201).json({
       message: 'Account created successfully!',
       token,
-      user: {
-        id:    user._id,
-        name:  user.name,
-        email: user.email,
-        role:  user.role,
-      },
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: 'Registration failed.', error: error.message });
@@ -80,19 +92,16 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ message: 'Invalid email or password.' });
     }
 
+    // Update login activity & daily streak
+    await user.updateStreakAndActivity('login');
+
     // Generate token
     const token = generateToken(user._id);
 
     res.json({
       message: 'Login successful!',
       token,
-      user: {
-        id:    user._id,
-        name:  user.name,
-        email: user.email,
-        role:  user.role,
-        bio:   user.bio,
-      },
+      user: formatUserPayload(user),
     });
   } catch (error) {
     res.status(500).json({ message: 'Login failed.', error: error.message });
@@ -102,11 +111,39 @@ router.post('/login', async (req, res) => {
 // ==========================================
 // ROUTE: GET /api/auth/me
 // ==========================================
-// Returns the currently logged-in user's info
+// Returns the currently logged-in user's info & refreshes streak
 // Protected — user must send a valid token
 router.get('/me', protect, async (req, res) => {
-  // req.user was set by the protect middleware
-  res.json({ user: req.user });
+  try {
+    const user = req.user;
+    if (user) {
+      await user.updateStreakAndActivity('checkin');
+      res.json({ user: formatUserPayload(user) });
+    } else {
+      res.status(404).json({ message: 'User not found.' });
+    }
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to fetch user profile.', error: error.message });
+  }
+});
+
+// ==========================================
+// ROUTE: GET /api/auth/profile/stats
+// ==========================================
+// Get profile stats and activity graph data for dashboard
+router.get('/profile/stats', protect, async (req, res) => {
+  try {
+    const user = req.user;
+    res.json({
+      streakCount: user.streakCount || 0,
+      longestStreak: user.longestStreak || 0,
+      lastActiveDate: user.lastActiveDate || '',
+      activityLog: user.activityLog || [],
+      bookmarksCount: (user.bookmarks || []).length,
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to load stats.', error: error.message });
+  }
 });
 
 module.exports = router;

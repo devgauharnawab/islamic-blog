@@ -46,11 +46,44 @@ const UserSchema = new mongoose.Schema(
     // 'reader' = can only read blogs
     // 'author' = can write and manage their own blogs
     // 'admin'  = full control
+    // Role controls what the user can do
+    // 'reader' = can only read blogs
+    // 'author' = can write and manage their own blogs
+    // 'admin'  = full control
     role: {
       type: String,
       enum: ['reader', 'author', 'admin'],
       default: 'author',
     },
+
+    // Daily streak & activity tracking
+    streakCount: {
+      type: Number,
+      default: 0,
+    },
+    longestStreak: {
+      type: Number,
+      default: 0,
+    },
+    lastActiveDate: {
+      type: String, // Format: YYYY-MM-DD
+      default: '',
+    },
+    activityLog: [
+      {
+        date: { type: String, required: true }, // YYYY-MM-DD
+        count: { type: Number, default: 1 },
+        types: [{ type: String }],
+      },
+    ],
+
+    // Bookmarked blogs (saved for later)
+    bookmarks: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Blog',
+      },
+    ],
   },
   {
     // timestamps: true automatically adds createdAt and updatedAt fields
@@ -79,6 +112,63 @@ UserSchema.pre('save', async function (next) {
 // Usage: const isMatch = await user.comparePassword('plainPassword');
 UserSchema.methods.comparePassword = async function (plainPassword) {
   return bcrypt.compare(plainPassword, this.password);
+};
+
+// --------------------
+// METHOD: updateStreakAndActivity
+// --------------------
+// Call this whenever user performs active operations (login, posting, commenting)
+UserSchema.methods.updateStreakAndActivity = async function (type = 'active') {
+  const today = new Date().toISOString().split('T')[0]; // "YYYY-MM-DD"
+
+  // Calculate Yesterday's date string
+  const yesterdayObj = new Date();
+  yesterdayObj.setDate(yesterdayObj.getDate() - 1);
+  const yesterday = yesterdayObj.toISOString().split('T')[0];
+
+  if (this.lastActiveDate === today) {
+    // Already active today — streak remains unchanged
+  } else if (this.lastActiveDate === yesterday) {
+    // Active yesterday — increment streak
+    this.streakCount += 1;
+    this.lastActiveDate = today;
+  } else {
+    // Missed a day or first activity — reset streak to 1
+    this.streakCount = 1;
+    this.lastActiveDate = today;
+  }
+
+  // Update longest streak record
+  if (this.streakCount > this.longestStreak) {
+    this.longestStreak = this.streakCount;
+  }
+
+  // Update activity log for today
+  if (!this.activityLog) {
+    this.activityLog = [];
+  }
+
+  let todayLog = this.activityLog.find((log) => log.date === today);
+  if (todayLog) {
+    todayLog.count += 1;
+    if (type && !todayLog.types.includes(type)) {
+      todayLog.types.push(type);
+    }
+  } else {
+    this.activityLog.push({
+      date: today,
+      count: 1,
+      types: type ? [type] : ['active'],
+    });
+  }
+
+  // Keep only last 30 days of log
+  if (this.activityLog.length > 30) {
+    this.activityLog = this.activityLog.slice(-30);
+  }
+
+  await this.save();
+  return this;
 };
 
 module.exports = mongoose.model('User', UserSchema);

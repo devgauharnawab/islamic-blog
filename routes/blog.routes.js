@@ -72,6 +72,23 @@ router.get('/', async (req, res) => {
 });
 
 // ==========================================
+// ROUTE: GET /api/blogs/user/bookmarks
+// ==========================================
+// Returns user's bookmarked blogs
+router.get('/user/bookmarks', protect, async (req, res) => {
+  try {
+    const user = await req.user.populate({
+      path: 'bookmarks',
+      populate: { path: 'author', select: 'name bio' },
+    });
+
+    res.json({ blogs: user.bookmarks || [] });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to fetch bookmarks.', error: error.message });
+  }
+});
+
+// ==========================================
 // ROUTE: GET /api/blogs/:id
 // ==========================================
 // Returns one specific blog post with full content
@@ -105,13 +122,16 @@ router.post('/', protect, async (req, res) => {
     const blog = await Blog.create({
       title,
       content,
-      excerpt:    excerpt || content.substring(0, 200) + '...', // auto-generate excerpt
+      excerpt:    excerpt || content.replace(/<[^>]*>?/gm, '').substring(0, 200) + '...', // auto-generate plain text excerpt
       category,
       tags:       tags || [],
       coverImage: coverImage || '',
       status:     status || 'published',
       author:     req.user._id, // req.user comes from protect middleware
     });
+
+    // Track user post activity and streak
+    await req.user.updateStreakAndActivity('post');
 
     // Populate author info before returning
     await blog.populate('author', 'name');
@@ -204,12 +224,131 @@ router.post('/:id/like', protect, async (req, res) => {
 
     await blog.save();
 
+    // Track like activity
+    if (!alreadyLiked) {
+      await req.user.updateStreakAndActivity('like');
+    }
+
     res.json({
       liked:     !alreadyLiked,
       likeCount: blog.likes.length,
     });
   } catch (error) {
     res.status(500).json({ message: 'Failed to toggle like.', error: error.message });
+  }
+});
+
+// ==========================================
+// ROUTE: POST /api/blogs/:id/comments
+// ==========================================
+// Add a comment to a blog post
+router.post('/:id/comments', protect, async (req, res) => {
+  try {
+    const { text } = req.body;
+    if (!text || !text.trim()) {
+      return res.status(400).json({ message: 'Comment text is required.' });
+    }
+
+    const blog = await Blog.findById(req.params.id);
+    if (!blog) {
+      return res.status(404).json({ message: 'Blog not found.' });
+    }
+
+    const comment = {
+      user: req.user._id,
+      userName: req.user.name,
+      text: text.trim(),
+      createdAt: new Date(),
+    };
+
+    blog.comments.push(comment);
+    await blog.save();
+
+    // Track comment activity
+    await req.user.updateStreakAndActivity('comment');
+
+    res.status(201).json({
+      message: 'Comment added successfully',
+      comments: blog.comments,
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to add comment.', error: error.message });
+  }
+});
+
+// ==========================================
+// ROUTE: DELETE /api/blogs/:id/comments/:commentId
+// ==========================================
+// Delete a comment (by comment owner or blog author)
+router.delete('/:id/comments/:commentId', protect, async (req, res) => {
+  try {
+    const blog = await Blog.findById(req.params.id);
+    if (!blog) {
+      return res.status(404).json({ message: 'Blog not found.' });
+    }
+
+    const comment = blog.comments.id(req.params.commentId);
+    if (!comment) {
+      return res.status(404).json({ message: 'Comment not found.' });
+    }
+
+    // Check if user is comment author or blog author
+    const isCommentAuthor = comment.user.toString() === req.user._id.toString();
+    const isBlogAuthor = blog.author.toString() === req.user._id.toString();
+
+    if (!isCommentAuthor && !isBlogAuthor) {
+      return res.status(403).json({ message: 'Not authorized to delete this comment.' });
+    }
+
+    blog.comments.pull(req.params.commentId);
+    await blog.save();
+
+    res.json({ message: 'Comment removed.', comments: blog.comments });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to delete comment.', error: error.message });
+  }
+});
+
+// ==========================================
+// ROUTE: POST /api/blogs/:id/bookmark
+// ==========================================
+// Toggle bookmark for a blog post
+router.post('/:id/bookmark', protect, async (req, res) => {
+  try {
+    const blogId = req.params.id;
+    const blog = await Blog.findById(blogId);
+    if (!blog) {
+      return res.status(404).json({ message: 'Blog not found.' });
+    }
+
+    const user = req.user;
+    if (!user.bookmarks) {
+      user.bookmarks = [];
+    }
+
+    const existingIndex = user.bookmarks.findIndex(
+      (bId) => bId.toString() === blogId
+    );
+
+    let bookmarked = false;
+    if (existingIndex > -1) {
+      user.bookmarks.splice(existingIndex, 1);
+      bookmarked = false;
+    } else {
+      user.bookmarks.push(blogId);
+      bookmarked = true;
+      await user.updateStreakAndActivity('bookmark');
+    }
+
+    await user.save();
+
+    res.json({
+      bookmarked,
+      bookmarks: user.bookmarks,
+      message: bookmarked ? 'Article bookmarked!' : 'Bookmark removed.',
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Failed to toggle bookmark.', error: error.message });
   }
 });
 
